@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([ValidateSet('Debug','Release')][string]$Configuration='Release',[ValidateSet('x64')][string]$Platform='x64',[switch]$TestsOnly,[string]$OutputRoot,[switch]$BuildOnly,[switch]$SharedRuntime)
+param([ValidateSet('Debug','Release')][string]$Configuration='Release',[ValidateSet('x64')][string]$Platform='x64',[switch]$TestsOnly,[string]$OutputRoot,[switch]$BuildOnly,[switch]$SharedRuntime,[switch]$WithAndroid)
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false)
@@ -20,6 +20,9 @@ if(-not $TestsOnly){
  Build 'restore' (Join-Path $root 'winui\MiniWindow.slnx') 'Restore' 'app' @('/p:RestorePackagesConfig=true',"/p:RestoreRepositoryPath=$root\winui\packages")
  Build 'winui' (Join-Path $root 'winui\MiniWindow.vcxproj') 'Rebuild' 'app'
  if(-not(Test-Path (Join-Path $OutputRoot 'app\MiniWindow.exe'))){throw 'WinUI EXE missing after build.'}
+ # The executable imports the native WebView2 loader even in phone mode.
+ Copy-Item (Join-Path $root 'winui\packages\Microsoft.Web.WebView2.1.0.3179.45\build\native\x64\WebView2Loader.dll') (Join-Path $OutputRoot 'app') -Force
+ if($WithAndroid){& (Join-Path $PSScriptRoot 'build_android.ps1') -OutputDirectory (Join-Path $OutputRoot 'app')}
  Write-Output 'WINUI_BUILD_OK'
 }
 if($BuildOnly){Write-Output 'WINUI_TESTS_NOT_RUN_USER_ACCEPTANCE';return}

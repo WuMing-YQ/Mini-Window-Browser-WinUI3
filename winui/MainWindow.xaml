@@ -24,10 +24,65 @@
 <StackPanel x:Name="ActionButtons" Grid.Column="2" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
 <Button x:Name="BookmarksButton" Content="&#xE8A4;" Style="{StaticResource ChromeButtonStyle}" AutomationProperties.Name="书签" ToolTipService.ToolTip="书签"/>
 <Button x:Name="PresetsButton" Content="&#xE74E;" Style="{StaticResource ChromeButtonStyle}" AutomationProperties.Name="场景预设" ToolTipService.ToolTip="场景预设"/>
-<Button Content="&#xE7B3;" Style="{StaticResource ChromeButtonStyle}" AutomationProperties.Name="切换沉浸模式" ToolTipService.ToolTip="进入 / 退出沉浸" Click="ImmersionClick"/>
+<Button x:Name="DeviceButton" Style="{StaticResource ChromeButtonStyle}" AutomationProperties.Name="控制模式" ToolTipService.ToolTip="控制模式 · 本机 / ADB 手机">
+    <Button.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="Light"><SolidColorBrush x:Key="AndroidIconBrush" Color="#148344"/></ResourceDictionary>
+                <ResourceDictionary x:Key="Default"><SolidColorBrush x:Key="AndroidIconBrush" Color="#3DDC84"/></ResourceDictionary>
+                <ResourceDictionary x:Key="HighContrast"><SolidColorBrush x:Key="AndroidIconBrush" Color="{ThemeResource SystemColorButtonTextColor}"/></ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
+        </ResourceDictionary>
+    </Button.Resources>
+    <Viewbox Width="18" Height="18">
+        <Canvas Width="24" Height="26">
+            <Path Fill="{ThemeResource AndroidIconBrush}" Data="F0
+                M5,9 C5,6.6 6.4,4.6 8.5,3.6 L7,1.1 Q6.7,0.5 7.2,0.2 Q7.7,0 8,0.5 L9.6,3.1 Q12,2.3 14.4,3.1 L16,0.5 Q16.3,0 16.8,0.2 Q17.3,0.5 17,1.1 L15.5,3.6 C17.6,4.6 19,6.6 19,9 Z
+                M8,6.2 A0.9,0.9 0 1 0 9.8,6.2 A0.9,0.9 0 1 0 8,6.2 Z
+                M14.2,6.2 A0.9,0.9 0 1 0 16,6.2 A0.9,0.9 0 1 0 14.2,6.2 Z
+                M5,10 H19 V19 Q19,21 17,21 H16.8 V24 A1.7,1.7 0 0 1 13.4,24 V21 H10.6 V24 A1.7,1.7 0 0 1 7.2,24 V21 H7 Q5,21 5,19 Z
+                M0.6,11.7 A1.7,1.7 0 0 1 4,11.7 V18 A1.7,1.7 0 0 1 0.6,18 Z
+                M20,11.7 A1.7,1.7 0 0 1 23.4,11.7 V18 A1.7,1.7 0 0 1 20,18 Z"/>
+        </Canvas>
+    </Viewbox>
+</Button>
+<Button x:Name="ImmersionButton" Content="&#xE7B3;" Style="{StaticResource ChromeButtonStyle}" AutomationProperties.Name="切换沉浸模式" ToolTipService.ToolTip="进入 / 退出沉浸" Click="ImmersionClick"/>
 <Button x:Name="SettingsButton" Content="&#xE713;" Style="{StaticResource ChromeButtonStyle}" AutomationProperties.Name="设置" ToolTipService.ToolTip="设置"/>
 </StackPanel>
 </Grid></StackPanel>
 <StackPanel Grid.Row="1" x:Name="ErrorPanel" Visibility="Collapsed" Spacing="6" Padding="8"><TextBlock x:Name="ErrorText" TextWrapping="Wrap" FontSize="12"/><StackPanel Orientation="Horizontal" Spacing="6"><Button Content="重试" Click="RetryClick"/><Button x:Name="ErrorSettingsButton" Content="打开设置"/></StackPanel></StackPanel>
 <Grid Grid.Row="2" x:Name="WebSlot" Background="White" SizeChanged="WebSlotSizeChanged"/>
+<Grid x:Name="PhonePanel" Grid.Row="2" Visibility="Collapsed" Padding="6,0,6,6">
+    <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+    <Border Background="{ThemeResource ControlFillColorSecondaryBrush}" CornerRadius="6">
+        <Grid x:Name="TouchPad" Background="Transparent">
+            <Image x:Name="PhoneImage" Stretch="Uniform" IsHitTestVisible="False" AutomationProperties.Name="手机屏幕截图"/>
+            <TextBlock x:Name="PhoneStatus" Margin="8" HorizontalAlignment="Center" VerticalAlignment="Center" TextWrapping="Wrap" TextAlignment="Center" IsHitTestVisible="False"/>
+        </Grid>
+    </Border>
+    <Grid Grid.Row="1" x:Name="PhoneActions" ColumnSpacing="5">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <Grid.Resources>
+            <Style TargetType="Button">
+                <Setter Property="HorizontalAlignment" Value="Stretch"/>
+                <Setter Property="HorizontalContentAlignment" Value="Center"/>
+                <Setter Property="FontSize" Value="13"/>
+                <Setter Property="Padding" Value="3,5"/>
+                <Setter Property="Margin" Value="0,5,0,0"/>
+                <Setter Property="MinWidth" Value="0"/>
+            </Style>
+        </Grid.Resources>
+        <Button x:Name="PreviousButton"/>
+        <Button x:Name="RewindButton"/>
+        <Button x:Name="PlayButton"/>
+        <Button x:Name="SeekButton"/>
+        <Button x:Name="NextButton"/>
+        <Button x:Name="PhoneHideButton"/>
+        <Button x:Name="ForwardButton" Content="前进"/>
+        <Button x:Name="CaptureButton" Content="刷新截图"/>
+        <Button x:Name="DevicesButton" Content="切换设备…"/>
+    </Grid>
+</Grid>
 </Grid></Window>

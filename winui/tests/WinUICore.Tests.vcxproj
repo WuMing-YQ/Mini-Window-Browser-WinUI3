@@ -49,5 +49,12 @@
   <ItemGroup><ClCompile Include="..\input\InputService.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile><ClCompile Include="..\..\src\HotkeyManager.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile></ItemGroup>
   <ItemGroup><ClCompile Include="..\..\src\Diagnostics.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile></ItemGroup>
   <ItemGroup><ClCompile Include="..\input\WindowSizePolicy.cpp" /></ItemGroup>
+  <PropertyGroup><WilInclude>$(ProjectDir)..\packages\Microsoft.Windows.ImplementationLibrary.1.0.250325.1\include</WilInclude></PropertyGroup>
+  <ItemDefinitionGroup Condition="Exists('$(WilInclude)\wil\resource.h')">
+    <ClCompile><AdditionalIncludeDirectories>$(WilInclude);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories><PreprocessorDefinitions>TEST_ADB;%(PreprocessorDefinitions)</PreprocessorDefinitions></ClCompile>
+  </ItemDefinitionGroup>
+  <ItemGroup Condition="Exists('$(WilInclude)\wil\resource.h')">
+    <ClCompile Include="AdbTests.cpp"/><ClCompile Include="..\browser\AdbBrowser.cpp"/><ClCompile Include="..\..\src\MediaBridge.cpp"/>
+  </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

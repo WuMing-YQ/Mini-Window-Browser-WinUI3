@@ -231,8 +231,7 @@ const wchar_t* MediaBridge::BootstrapScript() {
 )MWBJS";
 }
 
-std::wstring MediaBridge::CommandScript(MediaCommand command, int holdRate) {
-    holdRate = std::clamp(holdRate, 2, 5);
+const wchar_t* MediaBridge::CommandName(MediaCommand command) {
     const wchar_t* name = L"togglePlay";
     switch (command) {
     case MediaCommand::TogglePlay: name = L"togglePlay"; break;
@@ -244,7 +243,12 @@ std::wstring MediaBridge::CommandScript(MediaCommand command, int holdRate) {
     case MediaCommand::Previous: name = L"previous"; break;
     case MediaCommand::Next: name = L"next"; break;
     }
-    const std::wstring commandName(name);
+    return name;
+}
+
+std::wstring MediaBridge::CommandScript(MediaCommand command, int holdRate) {
+    holdRate = std::clamp(holdRate, 2, 5);
+    const std::wstring commandName(CommandName(command));
     const std::wstring rate = std::to_wstring(holdRate);
     return L"(() => { const name='" + commandName + L"'; const value=" + rate +
         L"; if (window.__miniWindowBridge && window.__miniWindowBridge.command(name,value)) return true; "

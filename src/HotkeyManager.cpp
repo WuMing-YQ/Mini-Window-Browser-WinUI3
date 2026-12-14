@@ -73,7 +73,8 @@ void HotkeyManager::Stop() {
     suppressEscapeForFocusedWebView_.store(false);
 }
 
-void HotkeyManager::Refresh(bool hidden, bool backgroundMediaHotkeys, bool inputSuppressed, bool immersive) {
+void HotkeyManager::Refresh(bool hidden, bool backgroundMediaHotkeys, bool inputSuppressed, bool immersive, bool phone) {
+    phone_=phone;
     immersive_ = immersive;
     hidden_ = hidden;
     backgroundMediaHotkeys_ = backgroundMediaHotkeys;
@@ -390,7 +391,7 @@ bool HotkeyManager::IsActionActive(HotkeyAction action) const {
     if (inputSuppressed_) return false;
     if ((action == HotkeyAction::OpacityUp || action == HotkeyAction::OpacityDown) && !immersive_) return false;
     if (!hidden_) return true;
-    if (action == HotkeyAction::ToggleHidden) return true;
+    if (action == HotkeyAction::ToggleHidden || (phone_ && action == HotkeyAction::Immersion)) return true;
     return backgroundMediaHotkeys_ && IsMediaAction(action);
 }
 

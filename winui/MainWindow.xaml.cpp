@@ -1,4 +1,7 @@
 #include "pch.h"
+#include "browser/PhonePreview.h"
+#include <winrt/Windows.Storage.Streams.h>
+#include <winrt/Microsoft.UI.Xaml.Media.Imaging.h>
 #include "window/AppIcon.h"
 #include "MainWindow.xaml.h"
 #include "MainWindow.g.cpp"
@@ -83,8 +86,8 @@ MainWindow::MainWindow() {
     coordinator_->SetHotkeyValidator([weak=get_weak()](auto action,const auto& binding){if(auto self=weak.get();self&&!self->closed_)return self->input_->ValidateBinding(action,binding);return miniwindow::OperationResult{false,L"窗口已关闭。"};});
     InitializeBrowserInput();
     input_->Start();
-    Root().Loaded([weak=get_weak()](auto&&,auto&&){if(auto self=weak.get();self&&!self->closed_)self->StartBrowser();});
-    Closed([weak=get_weak()](auto&&,auto&&){if(auto self=weak.get()){self->closed_=true;if(self->management_)self->management_->Shutdown();if(self->immersionPanel_)self->immersionPanel_->Shutdown();if(self->coordinator_)self->coordinator_->Subscribe({});self->browserPort_.host=nullptr;if(self->input_)self->input_->Stop();self->systemTheme_.ColorValuesChanged(self->themeToken_);RemoveWindowSubclass(self->hwnd_,WindowProcedure,1);self->windowService_.reset();self->tray_.reset();for(auto& [id,tab]:self->liveTabs_)tab->host->Close();self->liveTabs_.clear();if(self->initialization_)self->initialization_.Cancel();self->browser_.reset();if(self->profileLock_){CloseHandle(self->profileLock_);self->profileLock_=nullptr;}}});
+    Root().Loaded([weak=get_weak()](auto&&,auto&&){if(auto self=weak.get();self&&!self->closed_)self->SelectDevice(self->state_.adbSerial);});
+    Closed([weak=get_weak()](auto&&,auto&&){if(auto self=weak.get()){self->closed_=true;self->SyncPreview();self->phone_.reset();if(self->management_)self->management_->Shutdown();if(self->immersionPanel_)self->immersionPanel_->Shutdown();if(self->coordinator_)self->coordinator_->Subscribe({});self->browserPort_.host=nullptr;if(self->input_)self->input_->Stop();self->systemTheme_.ColorValuesChanged(self->themeToken_);RemoveWindowSubclass(self->hwnd_,WindowProcedure,1);self->windowService_.reset();self->tray_.reset();for(auto& [id,tab]:self->liveTabs_)tab->host->Close();self->liveTabs_.clear();if(self->initialization_)self->initialization_.Cancel();self->browser_.reset();if(self->profileLock_){CloseHandle(self->profileLock_);self->profileLock_=nullptr;}}});
 }
 void MainWindow::SetDialogActive(bool active){if(active)WebSlot().ReleasePointerCaptures();dialogDepth_=std::max(0,dialogDepth_+(active?1:-1));if(browser_)browser_->SetOccluded(dialogDepth_>0);}
 void MainWindow::ShowError(const std::wstring& error) {const auto message=configError_+(configError_.empty()?L"":L"\n")+inputError_+error;ErrorText().Text(message);ErrorPanel().Visibility(message.empty()||(windowService_&&windowService_->Immersive())?Microsoft::UI::Xaml::Visibility::Collapsed:Microsoft::UI::Xaml::Visibility::Visible);}
@@ -95,7 +98,7 @@ bool MainWindow::AcquireProfile(const std::filesystem::path& path) {
     if(!lock)return false;if(error==ERROR_ALREADY_EXISTS){CloseHandle(lock);return false;}
     profileLock_=lock;profile_=path;return true;
 }
-void MainWindow::StartBrowser() {if(closed_||starting_)return;starting_=true;initialization_=InitializeBrowserAsync();}
+void MainWindow::StartBrowser() {if(closed_||starting_||phone_)return;starting_=true;initialization_=InitializeBrowserAsync();}
 Windows::Foundation::IAsyncAction MainWindow::InitializeBrowserAsync() {
     auto lifetime=get_strong();
     try {
@@ -120,6 +123,14 @@ Windows::Foundation::IAsyncAction MainWindow::InitializeBrowserAsync() {
     starting_=false;
 }
 miniwindow::OperationResult MainWindow::SyncBrowserTabs(){
+    if(phone_){
+        const auto index=static_cast<size_t>(state_.currentTabIndex);
+        if(activeTabId_!=state_.tabs.at(index).runtimeId){
+            input_->CancelGesture();phoneBack_=false;
+            activeTabId_=state_.tabs.at(index).runtimeId;
+        }
+        return phone_->SyncTabs(state_.tabs,index);
+    }
     if(closed_||profile_.empty())return {};
     const auto& active=state_.tabs.at(static_cast<size_t>(state_.currentTabIndex));
     const uint64_t id=active.runtimeId;
@@ -216,10 +227,11 @@ void MainWindow::LayoutBrowser(bool finishTransition) {
 }
 void MainWindow::AddressKeyDown(Windows::Foundation::IInspectable const&,Microsoft::UI::Xaml::Input::KeyRoutedEventArgs const& args) {if(args.Key()==Windows::System::VirtualKey::Enter){NavigateClick(nullptr,nullptr);args.Handled(true);}}
 void MainWindow::NavigateClick(Windows::Foundation::IInspectable const&,Microsoft::UI::Xaml::RoutedEventArgs const&) {
-    if(!browser_)return;
-    coordinator_->Navigate(std::wstring(Address().Text()));if(coordinator_->Snapshot().error.empty())browser_->Focus();
+    if(!browserPort_.host)return;
+    coordinator_->Navigate(std::wstring(Address().Text()));if(coordinator_->Snapshot().error.empty()){if(browser_)browser_->Focus();else DeviceButton().Focus(Microsoft::UI::Xaml::FocusState::Programmatic);}
 }
 void MainWindow::RetryClick(Windows::Foundation::IInspectable const&,Microsoft::UI::Xaml::RoutedEventArgs const&) {
+    if(phone_){SelectDevice(state_.adbSerial);return;}
     auto found=liveTabs_.find(activeTabId_);
     if(found!=liveTabs_.end()) {auto tab=found->second;liveTabs_.erase(found);activeTabId_=0;browserPort_.host=nullptr;browser_.reset();tab->host->Close();windowService_->OnWebFullscreen(false);}
     StartBrowser();
@@ -248,14 +260,27 @@ void MainWindow::UpdateCaptionLayout() {
     CaptionLeftInset().Width({bar.LeftInset()/scale,Microsoft::UI::Xaml::GridUnitType::Pixel});
     CaptionRightInset().Width({bar.RightInset()/scale,Microsoft::UI::Xaml::GridUnitType::Pixel});
 }
-void MainWindow::SyncWindowState(){if(!windowService_)return;if(input_)input_->CancelGesture();state_.windowHidden=windowService_->Hidden();state_.immersionActive=windowService_->Immersive();state_.windowMode=windowService_->VisibleMode();if(state_.windowHidden||state_.immersionActive){WebSlot().ReleasePointerCaptures();if(browser_)browser_->CancelMouseInput();}if(browser_)browser_->SetVisible(!state_.windowHidden);if(input_){input_->RefreshRuntime();input_->SetImmersiveWebFullscreen(webFullscreen_&&state_.immersionActive);}if(coordinator_)coordinator_->OnWindowState(state_.windowMode,state_.windowHidden,state_.immersionActive);UpdateChromeLayout();LayoutBrowser();}
-void MainWindow::MaximizeClick(Windows::Foundation::IInspectable const&,Microsoft::UI::Xaml::RoutedEventArgs const&){auto result=windowService_->SetMode(windowService_->Mode()==miniwindow::WindowMode::Maximized?miniwindow::WindowMode::Normal:miniwindow::WindowMode::Maximized);SyncWindowState();if(!result.ok)ShowError(result.message);}
-void MainWindow::ImmersionClick(Windows::Foundation::IInspectable const&,Microsoft::UI::Xaml::RoutedEventArgs const&){auto result=windowService_->Immersive()?windowService_->SetMode(windowService_->ImmersionReturnMode()):windowService_->SetMode(state_.settings.immersionStyle==miniwindow::ImmersionStyle::Hole?miniwindow::WindowMode::ImmersionHole:miniwindow::WindowMode::ImmersionAutoHide);SyncWindowState();if(!result.ok)ShowError(result.message);}
+void MainWindow::SyncWindowState(){if(!windowService_)return;if(input_)input_->CancelGesture();state_.windowHidden=windowService_->Hidden();state_.immersionActive=windowService_->Immersive();state_.windowMode=windowService_->VisibleMode();SyncPreview();FitPhoneToolbar();if(state_.windowHidden||state_.immersionActive){WebSlot().ReleasePointerCaptures();if(browser_)browser_->CancelMouseInput();}if(browser_)browser_->SetVisible(!state_.windowHidden);if(input_){input_->RefreshRuntime();input_->SetImmersiveWebFullscreen(webFullscreen_&&state_.immersionActive);}if(coordinator_)coordinator_->OnWindowState(state_.windowMode,state_.windowHidden,state_.immersionActive);UpdateChromeLayout();LayoutBrowser();}
+void MainWindow::MaximizeClick(Windows::Foundation::IInspectable const&,Microsoft::UI::Xaml::RoutedEventArgs const&){if(phone_&&!phoneExpanded_)SetPhoneExpanded(true);auto result=windowService_->SetMode(windowService_->Mode()==miniwindow::WindowMode::Maximized?miniwindow::WindowMode::Normal:miniwindow::WindowMode::Maximized);SyncWindowState();if(!result.ok)ShowError(result.message);}
+void MainWindow::ImmersionClick(Windows::Foundation::IInspectable const&,Microsoft::UI::Xaml::RoutedEventArgs const&){
+    if(phone_){
+        const bool hide=!windowService_->Hidden();
+        auto result=windowService_->SetHidden(hide);
+        input_->SetPhoneImmersion(result.ok&&hide);
+        SyncWindowState();
+        if(!result.ok)ShowError(result.message);
+        return;
+    }
+    auto result=windowService_->Immersive()?windowService_->SetMode(windowService_->ImmersionReturnMode()):windowService_->SetMode(state_.settings.immersionStyle==miniwindow::ImmersionStyle::Hole?miniwindow::WindowMode::ImmersionHole:miniwindow::WindowMode::ImmersionAutoHide);SyncWindowState();if(!result.ok)ShowError(result.message);}
 void MainWindow::HideClick(Windows::Foundation::IInspectable const&,Microsoft::UI::Xaml::RoutedEventArgs const&){auto result=windowService_->SetHidden(true);SyncWindowState();if(!result.ok)ShowError(result.message);}
 LRESULT CALLBACK MainWindow::WindowProcedure(HWND hwnd,UINT message,WPARAM parameter,LPARAM data,UINT_PTR,DWORD_PTR reference) {
     auto self=reinterpret_cast<MainWindow*>(reference);if(!self||self->closed_)return DefSubclassProc(hwnd,message,parameter,data);
     if(self->input_)self->input_->OnMessage(message,parameter,data);
     if(self->tray_)self->tray_->HandleMessage(message,parameter,data);
+    if(message==WM_SIZE&&self->phone_){
+        self->SyncPreview();
+        if(parameter!=SIZE_MINIMIZED)self->FitPhoneToolbar();
+    }
     if(self->browser_&&(message==WM_MOUSEWHEEL||message==WM_MOUSEHWHEEL)&&self->browser_->HandleParentWheel(message,parameter,data))return 0;
     if(self->windowService_) {
         if(message==WM_SYSCOMMAND){const auto command=parameter&0xfff0;if(command==SC_MAXIMIZE){self->MaximizeClick(nullptr,nullptr);return 0;}if(command==SC_RESTORE&&self->windowService_->Mode()==miniwindow::WindowMode::Maximized){self->MaximizeClick(nullptr,nullptr);return 0;}if(command==SC_MINIMIZE&&self->state_.settings.useSystemTray){self->HideClick(nullptr,nullptr);return 0;}}
@@ -263,7 +288,7 @@ LRESULT CALLBACK MainWindow::WindowProcedure(HWND hwnd,UINT message,WPARAM param
         if(message==WM_NCHITTEST&&self->windowService_->Immersive())return HTTRANSPARENT;
         if(message==WM_NCHITTEST&&self->windowService_->VisibleMode()==miniwindow::WindowMode::Maximized&&self->state_.settings.maximizedTopDragEnabled){POINT point{GET_X_LPARAM(data),GET_Y_LPARAM(data)};ScreenToClient(hwnd,&point);if(point.y>=0&&point.y<MulDiv(4,GetDpiForWindow(hwnd),96))return HTCAPTION;}
         if(message==WM_NCLBUTTONDOWN&&parameter==HTCAPTION&&self->windowService_->VisibleMode()==miniwindow::WindowMode::Maximized){auto result=self->windowService_->RestoreForDrag({GET_X_LPARAM(data),GET_Y_LPARAM(data)});self->SyncWindowState();if(!result.ok){self->ShowError(result.message);return 0;}}
-        if(message==WM_GETMINMAXINFO){auto info=reinterpret_cast<MINMAXINFO*>(data);const bool immersive=self->windowService_->Immersive();const UINT dpi=GetDpiForWindow(hwnd);info->ptMinTrackSize={MulDiv(immersive?64:160,dpi,96),MulDiv(immersive?64:120,dpi,96)};return 0;}
+        if(message==WM_GETMINMAXINFO){auto info=reinterpret_cast<MINMAXINFO*>(data);const bool immersive=self->windowService_->Immersive();const UINT dpi=GetDpiForWindow(hwnd);info->ptMinTrackSize={MulDiv(self->phone_?320:immersive?64:160,dpi,96),MulDiv(self->phone_?(self->phoneExpanded_?340:64):immersive?64:120,dpi,96)};return 0;}
         self->windowService_->HandleMessage(message,parameter,data);
         if(message==WM_MOVING||message==WM_SIZING)return TRUE;
         if(message==WM_DPICHANGED||message==WM_WINDOWPOSCHANGED)self->LayoutBrowser();
@@ -338,6 +363,7 @@ void MainWindow::HandleHotkey(miniwindow::HotkeyAction action,miniwindow::Hotkey
         return;
     }
     if(action==HotkeyAction::SizeDown||action==HotkeyAction::SizeUp){
+        if(phone_)return;
         RECT current{};MONITORINFO monitor{sizeof(monitor)};
         if(state_.windowHidden||IsIconic(hwnd_)||!GetWindowRect(hwnd_,&current)||!GetMonitorInfoW(MonitorFromWindow(hwnd_,MONITOR_DEFAULTTONEAREST),&monitor))return;
         const auto dpi=GetDpiForWindow(hwnd_);const auto frame=xiaochuang::ReadWindowFrameInsets(hwnd_);
@@ -345,14 +371,14 @@ void MainWindow::HandleHotkey(miniwindow::HotkeyAction action,miniwindow::Hotkey
         const auto target=miniwindow::ResizeWindowBySteps(frame.Visible(current),action==HotkeyAction::SizeUp?1:-1,monitor.rcMonitor,minimum,state_.settings.snapThreshold);
         auto result=windowService_->ResizeNormal(frame.Outer(target));SyncWindowState();if(!result.ok)ShowError(result.message);return;
     }
-    if(!browser_)return;
+    if(!browserPort_.host)return;
     MediaCommand command=MediaCommand::TogglePlay;
     if(gesture==HotkeyGesture::HoldStop)command=MediaCommand::StopHold;
     else if(action==HotkeyAction::SeekBackward)command=gesture==HotkeyGesture::HoldStart?MediaCommand::HoldBackward:MediaCommand::SeekBackward;
     else if(action==HotkeyAction::SeekForward)command=gesture==HotkeyGesture::HoldStart?MediaCommand::HoldForward:MediaCommand::SeekForward;
     else if(action==HotkeyAction::Previous)command=MediaCommand::Previous;
     else if(action==HotkeyAction::Next)command=MediaCommand::Next;
-    browser_->ExecuteMedia(command,state_.settings.holdPlaybackRate);
+    browserPort_.ExecuteMedia(command,state_.settings.holdPlaybackRate);
 }
 
 }
@@ -364,12 +390,311 @@ using namespace winrt::Microsoft::UI::Xaml::Controls;
 MenuFlyoutItem MenuCommand(std::wstring title,std::function<void()> action,bool enabled=true){MenuFlyoutItem item;item.Text(title);item.MaxWidth(420);item.IsEnabled(enabled);item.Click([action](auto&&,auto&&){action();});return item;}
 }
 namespace winrt::MiniWindow::implementation {
+void MainWindow::UpdatePhoneLabels(){
+    using miniwindow::HotkeyAction;
+    auto label=[&](Button button,const wchar_t* text,HotkeyAction action){
+        const auto& key=state_.hotkeys[xiaochuang::HotkeyIndex(action)];
+        auto value=std::wstring(text)+L" · "+(key.enabled?xiaochuang::HotkeyDisplayText(key):L"未启用");
+        auto caption=button.Content().try_as<TextBlock>();
+        if(!caption){
+            caption=TextBlock();
+            caption.TextAlignment(TextAlignment::Center);
+            caption.TextWrapping(TextWrapping::Wrap);
+            button.Content(caption);
+        }
+        if(caption.Text()==value)return;
+        caption.Text(value);
+        ToolTipService::SetToolTip(button,box_value(value));
+    };
+    label(PlayButton(),L"播放/暂停",HotkeyAction::PlayPause);
+    label(RewindButton(),L"快退",HotkeyAction::SeekBackward);
+    label(SeekButton(),L"快进",HotkeyAction::SeekForward);
+    label(PreviousButton(),L"上集",HotkeyAction::Previous);
+    label(NextButton(),L"下集",HotkeyAction::Next);
+    label(PhoneHideButton(),L"沉浸",HotkeyAction::Immersion);
+}
+
+void MainWindow::FitPhoneToolbar(){
+    if(closed_||!phone_||phoneExpanded_||resizePending_)return;
+    resizePending_=true;
+    DispatcherQueue().TryEnqueue([weak=get_weak()]{
+        auto self=weak.get();
+        if(!self)return;
+        self->resizePending_=false;
+        if(self->closed_||!self->phone_||self->phoneExpanded_||IsIconic(self->hwnd_)||
+           self->windowService_->Hidden()||self->windowService_->ApplyingMode())return;
+        if(self->windowService_->VisibleMode()==miniwindow::WindowMode::Maximized){
+            self->windowService_->RestoreNormal();
+            self->SyncWindowState();
+        }
+        RECT outer{},client{};
+        GetWindowRect(self->hwnd_,&outer);
+        GetClientRect(self->hwnd_,&client);
+        const double scale=GetDpiForWindow(self->hwnd_)/96.0;
+        const double rows=self->Chrome().ActualHeight()+
+            (self->ErrorPanel().Visibility()==Visibility::Visible?self->ErrorPanel().ActualHeight():0);
+        if(rows<=0)return;
+        const int height=static_cast<int>(std::ceil(rows*scale))+outer.bottom-outer.top-client.bottom;
+        const int width=std::max<int>(outer.right-outer.left,static_cast<int>(320*scale));
+        if(height!=outer.bottom-outer.top||width!=outer.right-outer.left)
+            SetWindowPos(self->hwnd_,nullptr,0,0,width,height,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
+    });
+}
+
+void MainWindow::SetPhoneExpanded(bool expanded){
+    if(!phone_)return;
+    phoneExpanded_=expanded;
+    PhonePanel().Visibility(expanded?Visibility::Visible:Visibility::Collapsed);
+    auto rect=windowService_->NormalRect();
+    if(expanded){
+        windowService_->SetExpandedHeight(0);
+        rect.bottom=rect.top+std::max<LONG>(rect.bottom-rect.top,MulDiv(500,GetDpiForWindow(hwnd_),96));
+        windowService_->ApplyGeometry(rect,false);
+        SyncWindowState();
+    }else{
+        windowService_->SetExpandedHeight(rect.bottom-rect.top);
+        FitPhoneToolbar();
+    }
+    SyncPreview();
+}
+
+void MainWindow::SyncPreview(){
+    const bool visible=!closed_&&phone_&&phoneReady_&&phoneExpanded_&&
+        !windowService_->Hidden()&&!IsIconic(hwnd_);
+    if(previewActive_==visible)return;
+    previewActive_=visible;
+    if(visible){
+        PhoneStatus().Text(L"正在获取手机截图…");
+        previewTimer_.Start();
+        ReadPhoneScreen();
+    }else{
+        previewTimer_.Stop();
+        ++previewGeneration_;
+        previewStop_.request_stop();
+        previewBusy_=false;
+        PhoneImage().Source(nullptr);
+    }
+}
+
+winrt::fire_and_forget MainWindow::ReadPhoneScreen(std::optional<POINT> tap){
+    if(!previewActive_)co_return;
+    auto lifetime=get_strong();
+    auto serial=state_.adbSerial;
+    previewBusy_=true;
+    const auto generation=++previewGeneration_;
+    previewStop_.request_stop();
+    previewStop_=std::stop_source{};
+    auto token=previewStop_.get_token();
+    winrt::apartment_context ui;
+    std::string png;
+    std::wstring error;
+    co_await winrt::resume_background();
+    try{
+        if(tap){
+            miniwindow::AdbBrowser::Tap(serial,*tap,token);
+            co_await winrt::resume_after(std::chrono::seconds(1));
+        }
+        png=miniwindow::AdbBrowser::Screenshot(serial,token);
+    }catch(const std::wstring& reason){error=reason;}
+    catch(...){error=L"无法获取手机截图。";}
+    co_await ui;
+    if(closed_||generation!=previewGeneration_)co_return;
+    if(error.empty()){
+        try{
+            using namespace Windows::Storage::Streams;
+            InMemoryRandomAccessStream stream;
+            DataWriter writer(stream.GetOutputStreamAt(0));
+            auto bytes=reinterpret_cast<const uint8_t*>(png.data());
+            writer.WriteBytes(winrt::array_view<const uint8_t>(bytes,bytes+png.size()));
+            co_await writer.StoreAsync();
+            writer.DetachStream();
+            stream.Seek(0);
+            Media::Imaging::BitmapImage bitmap;
+            co_await bitmap.SetSourceAsync(stream);
+            if(closed_||generation!=previewGeneration_)co_return;
+            // Fit a newly opened landscape preview once, then respect manual resizing.
+            auto old=PhoneImage().Source().try_as<Media::Imaging::BitmapImage>();
+            if(bitmap.PixelWidth()>bitmap.PixelHeight()&&(!old||old.PixelWidth()<=old.PixelHeight())&&
+               windowService_->VisibleMode()==miniwindow::WindowMode::Normal){
+                const auto pad=TouchPad();
+                const double needed=pad.ActualWidth()*bitmap.PixelHeight()/bitmap.PixelWidth();
+                if(needed>pad.ActualHeight()+1){
+                    auto rect=windowService_->NormalRect();
+                    rect.bottom+=static_cast<LONG>(std::ceil((needed-pad.ActualHeight())*GetDpiForWindow(hwnd_)/96.0));
+                    windowService_->ApplyGeometry(rect,false);
+                }
+            }
+            PhoneImage().Source(bitmap);
+            PhoneStatus().Text(L"");
+        }catch(...){error=L"无法显示手机截图。";}
+    }
+    if(closed_||generation!=previewGeneration_)co_return;
+    if(!error.empty()){
+        PhoneImage().Source(nullptr);
+        PhoneStatus().Text(error);
+    }
+    previewBusy_=false;
+}
+
+winrt::fire_and_forget MainWindow::ShowDevices(){
+    auto lifetime=get_strong();
+    DeviceButton().IsEnabled(false);
+    winrt::apartment_context ui;
+    co_await winrt::resume_background();
+    auto list=miniwindow::AdbBrowser::Devices();
+    co_await ui;
+    if(closed_)co_return;
+    DeviceButton().IsEnabled(true);
+    MenuFlyout menu;
+    auto select=[weak=get_weak()](std::wstring serial){
+        return [weak,serial]{if(auto self=weak.get();self&&!self->closed_)self->SelectDevice(serial);};
+    };
+    menu.Items().Append(MenuCommand(phone_?L"切回本机 WebView2":L"本机 WebView2（当前）",select(L""),phone_!=nullptr));
+    if(phone_){
+        menu.Items().Append(MenuCommand(L"重新连接 · "+state_.adbSerial,select(state_.adbSerial)));
+        menu.Items().Append(MenuFlyoutSeparator());
+        if(phoneSupportsDesktop_){
+            ToggleMenuFlyoutItem desktop;
+            desktop.Text(L"桌面网页模式");
+            desktop.IsChecked(state_.adbDesktop);
+            desktop.Click([weak=get_weak(),generation=deviceGeneration_](auto&&,auto&&){
+                if(auto self=weak.get();self&&self->phone_&&self->deviceGeneration_==generation){
+                    self->state_.adbDesktop=!self->state_.adbDesktop;
+                    self->phone_->Command(self->state_.adbDesktop?L"desktop":L"mobile");
+                    self->coordinator_->FlushSettings();
+                }
+            });
+            menu.Items().Append(desktop);
+            menu.Items().Append(MenuCommand(L"清除手机端 Cookie…",[weak=get_weak(),generation=deviceGeneration_]{
+                if(auto self=weak.get();self&&self->phone_&&self->deviceGeneration_==generation)
+                    self->phone_->Command(L"confirmClearCookies");
+            }));
+        }else if(phoneReady_)menu.Items().Append(MenuCommand(L"桌面模式需手机端 1.1 或更高版本",[]{},false));
+    }
+    menu.Items().Append(MenuFlyoutSeparator());
+    if(!list.message.empty())menu.Items().Append(MenuCommand(list.message,[]{},false));
+    for(const auto& serial:list.devices)if(serial!=state_.adbSerial)
+        menu.Items().Append(MenuCommand(L"ADB · "+serial,select(serial)));
+    menu.Items().Append(MenuCommand(L"刷新设备列表",[weak=get_weak()]{if(auto self=weak.get())self->ShowDevices();}));
+    menu.ShowAt(DeviceButton());
+}
+
+void MainWindow::SelectDevice(std::wstring serial){
+    if(closed_)return;
+    input_->CancelGesture();
+    if(immersionPanel_)immersionPanel_->ClosePanel();
+    if(windowService_->Immersive()){
+        auto result=windowService_->RestoreNormal();SyncWindowState();
+        if(!result.ok){ShowError(result.message);return;}
+    }
+    if(phone_){
+        phoneReady_=false;
+        SyncPreview();
+        if(serial.empty()&&!phoneExpanded_)SetPhoneExpanded(true);
+    }
+    const auto generation=++deviceGeneration_;
+    browserPort_.host=nullptr;
+    phone_.reset();
+    phoneBack_=false;
+    phoneSupportsDesktop_=false;
+    auto previous=std::move(liveTabs_);
+    liveTabs_.clear();browser_.reset();activeTabId_=0;
+    for(auto& [id,tab]:previous)tab->host->Close();
+    webFullscreen_=webFocused_=false;
+    windowService_->OnWebFullscreen(false);
+    input_->SetImmersiveWebFullscreen(false);
+    bool changed=serial!=state_.adbSerial;
+    state_.adbSerial=serial;
+    const bool local=serial.empty();
+    tray_->SetPhoneMode(!local);
+    PhonePanel().Visibility(Visibility::Collapsed);
+    WebSlot().Visibility(local?Visibility::Visible:Visibility::Collapsed);
+    ToolTipService::SetToolTip(ImmersionButton(),box_value(local?L"进入 / 退出沉浸":L"隐藏电脑窗口，手机继续播放"));
+    input_->ReloadBindings();
+    coordinator_->OnBrowserState(false,false,L"");
+    if(local){
+        phoneExpanded_=false;
+        ToolTipService::SetToolTip(DeviceButton(),box_value(L"控制模式 · 本机 / ADB 手机"));
+        StartBrowser();
+    }
+    else{
+        PhoneStatus().Text(L"正在连接 · "+serial);
+        phone_=std::make_unique<miniwindow::AdbBrowser>(directory_,serial,
+            [weak=get_weak(),queue=DispatcherQueue(),generation](miniwindow::PhoneEvent event){
+                queue.TryEnqueue([weak,generation,event=std::move(event)]{
+                    if(auto self=weak.get();self&&!self->closed_&&self->deviceGeneration_==generation)
+                        self->PhoneUpdate(event);
+                });
+            });
+        browserPort_.host=phone_.get();
+        phone_->Command(state_.adbDesktop?L"desktop":L"mobile");
+        SetPhoneExpanded(!changed&&phoneExpanded_);
+        SyncBrowserTabs();
+    }
+    if(changed)coordinator_->FlushSettings();
+}
+void MainWindow::PhoneUpdate(miniwindow::PhoneEvent event){
+    if(!event.status.empty()){
+        phoneReady_=event.connected;
+        PhoneStatus().Text(event.status);
+        if(!phoneReady_)ToolTipService::SetToolTip(DeviceButton(),box_value(event.status+L" · 右键选择设备"));
+        else ToolTipService::SetToolTip(DeviceButton(),box_value(event.status+L" · 点击展开或收起，右键切换设备"));
+        SyncPreview();
+    }
+    if(event.tab)phoneSupportsDesktop_=event.supportsDesktop;
+    if(event.tab && !event.url.empty())coordinator_->OnDocument(event.url,event.title.empty()?event.url:event.title,event.tab);
+    if(!event.tab||event.tab==activeTabId_){
+        phoneBack_=event.back;
+        coordinator_->OnBrowserState(event.connected,event.loading,event.error);
+    }
+}
+
 void MainWindow::InitializeChrome(){
+    previewTimer_=DispatcherTimer();
+    previewTimer_.Interval(std::chrono::milliseconds(1200));
+    previewTimer_.Tick([weak=get_weak()](auto&&,auto&&){if(auto self=weak.get();self&&self->previewActive_&&!self->previewBusy_)self->ReadPhoneScreen();});
+    DeviceButton().Click([weak=get_weak()](auto&&,auto&&){
+        if(auto self=weak.get()){
+            if(self->phone_)self->SetPhoneExpanded(!self->phoneExpanded_);
+            else self->ShowDevices();
+        }
+    });
+    DeviceButton().RightTapped([weak=get_weak()](auto&&,auto const& args){if(auto self=weak.get()){args.Handled(true);self->ShowDevices();}});
+    DevicesButton().Click([weak=get_weak()](auto&&,auto&&){if(auto self=weak.get())self->ShowDevices();});
+    CaptureButton().Click([weak=get_weak()](auto&&,auto&&){if(auto self=weak.get();self&&self->previewActive_&&!self->previewBusy_)self->ReadPhoneScreen();});
+    PhoneHideButton().Click([weak=get_weak()](auto&&,auto&&){if(auto self=weak.get())self->ImmersionClick(nullptr,nullptr);});
+    auto fit=[weak=get_weak()](auto&&,auto&&){if(auto self=weak.get())self->FitPhoneToolbar();};
+    Chrome().SizeChanged(fit);
+    ErrorPanel().SizeChanged(fit);
+    ForwardButton().Click([weak=get_weak()](auto&&,auto&&){if(auto self=weak.get();self&&self->phone_)self->phone_->Command(L"forward");});
+    auto media=[weak=get_weak()](miniwindow::MediaCommand cmd){
+        return [weak,cmd](auto&&,auto&&){if(auto self=weak.get();self&&self->phone_)self->phone_->ExecuteMedia(cmd,self->state_.settings.holdPlaybackRate);};
+    };
+    PreviousButton().Click(media(miniwindow::MediaCommand::Previous));
+    RewindButton().Click(media(miniwindow::MediaCommand::SeekBackward));
+    PlayButton().Click(media(miniwindow::MediaCommand::TogglePlay));
+    SeekButton().Click(media(miniwindow::MediaCommand::SeekForward));
+    NextButton().Click(media(miniwindow::MediaCommand::Next));
+    TouchPad().Tapped([weak=get_weak()](auto&&,auto const& args){
+        if(auto self=weak.get();self&&self->phone_){
+            auto pad=self->TouchPad();auto pos=args.GetPosition(pad);
+            auto bitmap=self->PhoneImage().Source().try_as<Media::Imaging::BitmapImage>();
+            if(!bitmap||!self->previewActive_)return;
+            auto pixel=miniwindow::PhonePixel(pos.X,pos.Y,pad.ActualWidth(),pad.ActualHeight(),bitmap.PixelWidth(),bitmap.PixelHeight());
+            if(pixel)self->ReadPhoneScreen(pixel);
+        }
+    });
+    TouchPad().PointerWheelChanged([weak=get_weak()](auto&&,auto const& args){
+        if(auto self=weak.get();self&&self->phone_){
+            self->phone_->Scroll(args.GetCurrentPoint(self->TouchPad()).Properties().MouseWheelDelta());
+            args.Handled(true);
+        }
+    });
     Tabs().AddTabButtonClick([weak=get_weak()](auto&&,auto&&){if(auto self=weak.get())self->coordinator_->AddTab(self->state_.settings.homeUrl);});
     Tabs().SelectionChanged([weak=get_weak()](auto&&,auto&&){if(auto self=weak.get();self&&!self->syncingTabs_&&self->Tabs().SelectedIndex()>=0)self->coordinator_->SelectTab(static_cast<size_t>(self->Tabs().SelectedIndex()));});
     Tabs().TabCloseRequested([weak=get_weak()](auto&&,auto const& args){if(auto self=weak.get()){uint32_t index=0;if(self->Tabs().TabItems().IndexOf(args.Tab(),index))self->coordinator_->CloseTab(index);}});
-    BackButton().Click([weak=get_weak()](auto&&,auto&&){if(auto self=weak.get();self&&self->browser_)self->browser_->GoBack();});
-    RefreshButton().Click([weak=get_weak()](auto&&,auto&&){if(auto self=weak.get();self&&self->browser_)self->browser_->RefreshOrStop();});
+    BackButton().Click([weak=get_weak()](auto&&,auto&&){if(auto self=weak.get()){if(self->phone_)self->phone_->Command(L"back");else if(self->browser_)self->browser_->GoBack();}});
+    RefreshButton().Click([weak=get_weak()](auto&&,auto&&){if(auto self=weak.get()){if(self->phone_)self->phone_->Command(L"refresh");else if(self->browser_)self->browser_->RefreshOrStop();}});
     StarButton().Click([weak=get_weak()](auto&&,auto&&){if(auto self=weak.get())self->ToggleBookmarkAsync();});
     BookmarksButton().Click([weak=get_weak()](auto&&,auto&&){if(auto self=weak.get())self->ShowBookmarks(self->BookmarksButton());});
     PresetsButton().Click([weak=get_weak()](auto&&,auto&&){if(auto self=weak.get())self->ShowPresets(self->PresetsButton());});
@@ -381,7 +706,8 @@ void MainWindow::InitializeChrome(){
 }
 void MainWindow::RenderSnapshot(const miniwindow::AppSnapshot& snapshot){
     if(closed_)return;
-    ShowError(snapshot.error);const auto& state=snapshot.state;
+    ShowError(snapshot.error);FitPhoneToolbar();const auto& state=snapshot.state;
+    if(phone_)UpdatePhoneLabels();
     const auto& active=state.tabs[static_cast<size_t>(state.currentTabIndex)];
     if(renderedTab_!=state.currentTabIndex||(renderedUrl_!=active.url&&!miniwindow::HasOwnedTextFocus(Root().XamlRoot())))Address().Text(active.url);
     renderedTab_=state.currentTabIndex;renderedUrl_=active.url;
@@ -398,7 +724,7 @@ void MainWindow::RenderSnapshot(const miniwindow::AppSnapshot& snapshot){
         item.ContextFlyout(menu);Tabs().TabItems().Append(item);
     }}
     Tabs().SelectedIndex(state.currentTabIndex);syncingTabs_=false;
-    BackButton().IsEnabled(browser_&&browser_->CanGoBack());RefreshButton().Content(box_value(snapshot.loading?L"\xE71A":L"\xE72C"));
+    BackButton().IsEnabled(phone_?phoneBack_:browser_&&browser_->CanGoBack());RefreshButton().Content(box_value(snapshot.loading?L"\xE71A":L"\xE72C"));
     const bool bookmarked=std::any_of(state.bookmarks.begin(),state.bookmarks.end(),[&](const auto& item){return item.url==active.url;});StarButton().Content(box_value(bookmarked?L"\xE735":L"\xE734"));
     if(management_)management_->Refresh();if(immersionPanel_)immersionPanel_->Refresh();UpdateChromeLayout();
 }
@@ -406,7 +732,29 @@ void MainWindow::UpdateChromeLayout(){
     using namespace Microsoft::UI::Xaml;using Controls::Grid;
     UpdateCaptionLayout();
     const double width=Root().ActualWidth();
-    const bool stacked=width<400,tiny=width<200;
+    if(phoneExpanded_){
+        auto actions=PhoneActions();
+        auto columns=actions.ColumnDefinitions();
+        const int count=miniwindow::PhoneActionColumns(width-12);
+        if(static_cast<int>(columns.Size())!=count){
+            columns.Clear();
+            for(int i=0;i<count;++i){
+                Controls::ColumnDefinition column;
+                column.Width({1,GridUnitType::Star});
+                columns.Append(column);
+            }
+            int index=0,cell=0;
+            for(const auto& child:actions.Children()){
+                auto button=child.as<FrameworkElement>();
+                const int span=miniwindow::PhoneActionSpan(count,index++);
+                Grid::SetRow(button,cell/count);
+                Grid::SetColumn(button,cell%count);
+                Grid::SetColumnSpan(button,span);
+                cell+=span;
+            }
+        }
+    }
+    const bool stacked=width<448,tiny=width<248;
     // The address gets the remaining width. Small windows wrap the same
     // controls to additional rows instead of hiding them in an overflow menu.
     Grid::SetRow(AddressField(),0);Grid::SetColumn(AddressField(),stacked?0:1);Grid::SetColumnSpan(AddressField(),stacked?3:1);
@@ -472,6 +820,7 @@ void MainWindow::OpenManagement(miniwindow::ManagementPage page){
     }
 }
 void MainWindow::OpenImmersionPanel(){
+ if(phone_)return;
  if(!immersionPanel_){immersionPanel_=make_self<ImmersionPanel>();immersionPanel_->Bind(hwnd_,*coordinator_,[weak=get_weak()]{if(auto self=weak.get();self&&!self->closed_)self->RefreshOwnedFocus();},[weak=get_weak()](UINT key,UINT modifiers){if(auto self=weak.get();self&&!self->closed_)return self->input_->CaptureKey(key,modifiers);return false;});windowService_->SetCursorExclusion([weak=get_weak()](POINT point){if(auto self=weak.get();self&&self->immersionPanel_)return self->immersionPanel_->ContainsScreenPoint(point);return false;});}
  input_->CancelGesture();immersionPanel_->Open();
 }

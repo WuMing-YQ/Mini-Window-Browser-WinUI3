@@ -20,7 +20,8 @@ void TrayController::HandleMessage(UINT message,WPARAM,LPARAM parameter) {
     if(parameter!=WM_RBUTTONUP&&parameter!=WM_CONTEXTMENU)return;
     HMENU menu=CreatePopupMenu();if(!menu)return;
     AppendMenuW(menu,MF_STRING,1,L"显示窗口");AppendMenuW(menu,MF_STRING,2,L"恢复普通窗口");
-    AppendMenuW(menu,MF_STRING,3,L"沉浸控制");AppendMenuW(menu,MF_STRING,4,L"设置");AppendMenuW(menu,MF_SEPARATOR,0,nullptr);AppendMenuW(menu,MF_STRING,5,L"退出");
+    if(!phone_)AppendMenuW(menu,MF_STRING,3,L"沉浸控制");
+    AppendMenuW(menu,MF_STRING,4,L"设置");AppendMenuW(menu,MF_SEPARATOR,0,nullptr);AppendMenuW(menu,MF_STRING,5,L"退出");
     POINT cursor{};GetCursorPos(&cursor);SetForegroundWindow(hwnd_);
     const auto selected=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_NONOTIFY, cursor.x,cursor.y,0,hwnd_,nullptr);
     DestroyMenu(menu);PostMessageW(hwnd_,WM_NULL,0,0);

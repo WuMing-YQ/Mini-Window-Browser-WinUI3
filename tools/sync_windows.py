@@ -28,7 +28,7 @@ def allowed_path(name):
         return False
     if any(p.lower() in EXCLUDED_DIRS or p.lower().endswith('.webview2') for p in parts[:-1]):
         return False
-    if parts[0] not in {'src','assets','tests','winui','tools','docs'} and len(parts)!=1:
+    if parts[0] not in {'src','android','assets','tests','winui','tools','docs'} and len(parts)!=1:
         return False
     leaf = parts[-1].lower()
     return not (leaf in {'.ds_store', '.env', 'credentials.json', 'id_rsa', 'id_ed25519'}

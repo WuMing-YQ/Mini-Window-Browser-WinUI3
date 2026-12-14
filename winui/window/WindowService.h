@@ -11,7 +11,14 @@ public:
     OperationResult SetMode(WindowMode) override;
     OperationResult SetHidden(bool) override;
     OperationResult RestoreNormal() override;
-    RECT NormalRect() const override {return controller_.NormalRect();}
+    // A collapsed phone toolbar is transient. Save the expanded height in
+    // sessions and presets, while retaining the user's current position.
+    RECT NormalRect() const override {
+        auto rect=controller_.NormalRect();
+        if(expandedHeight_)rect.bottom=rect.top+expandedHeight_;
+        return rect;
+    }
+    void SetExpandedHeight(LONG height){expandedHeight_=height;}
     WindowMode Mode() const {return controller_.Mode();}
     WindowMode VisibleMode() const {return Immersive()?(settings_.immersionStyle==ImmersionStyle::Hole?WindowMode::ImmersionHole:WindowMode::ImmersionAutoHide):(controller_.IsSeamlessMaximized()?WindowMode::Maximized:WindowMode::Normal);}
     bool Hidden() const {return controller_.IsHidden();}
@@ -43,6 +50,7 @@ private:
     std::function<void(xiaochuang::ThemeMode)> themeHandler_;
     std::function<bool(bool,bool,bool)> recovery_;std::function<void(std::wstring)> error_;
     xiaochuang::ThemeMode theme_=xiaochuang::ThemeMode::System;
+    LONG expandedHeight_=0;
     bool recoveryForced_=false;
 };
 }

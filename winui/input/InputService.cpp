@@ -1,12 +1,22 @@
 #include "InputService.h"
 #include <windowsx.h>
 namespace miniwindow {
+namespace {
+auto EffectiveBindings(const AppState& state) {
+    auto bindings=state.hotkeys;
+    if(!state.adbSerial.empty()){
+        for(size_t i=0;i<bindings.size();++i)
+            if(xiaochuang::IsLocalWindowHotkey(static_cast<HotkeyAction>(i)))bindings[i].enabled=false;
+    }
+    return bindings;
+}
+}
 InputService::InputService(HWND hwnd,AppState& state,std::function<void(HotkeyAction,HotkeyGesture)> action):hwnd_(hwnd),state_(state),action_(std::move(action)){}
 InputService::~InputService(){Stop();}
 void InputService::Start() {
     if(running_)return;running_=true;
-    registered_=state_.hotkeys;
-    hooksReady_=hotkeys_.Start(hwnd_,&state_.hotkeys,[this](auto action,auto gesture){Dispatch(action,gesture);});
+    registered_=EffectiveBindings(state_);
+    hooksReady_=hotkeys_.Start(hwnd_,&registered_,[this](auto action,auto gesture){Dispatch(action,gesture);});
     SetTimer(hwnd_,kInputTimer,100,nullptr);runtimeKnown_=false;RefreshRuntime();PublishErrors();
 }
 void InputService::Stop() {
@@ -22,14 +32,18 @@ void InputService::RefreshRuntime() {
     if(state_.windowHidden)CancelGesture();
     if(!running_||refreshing_)return;refreshing_=true;
     const bool suppressed=Suppressed();
-    if(!runtimeKnown_||lastImmersive_!=state_.immersionActive||lastHidden_!=state_.windowHidden||lastBackground_!=state_.settings.backgroundMediaHotkeys||lastSuppressed_!=suppressed) {
-        runtimeKnown_=true;lastImmersive_=state_.immersionActive;lastHidden_=state_.windowHidden;lastBackground_=state_.settings.backgroundMediaHotkeys;lastSuppressed_=suppressed;
+    const bool phone=!state_.adbSerial.empty();
+    if(!phone||!state_.windowHidden)phoneImmersion_=false;
+    const bool background=phoneImmersion_||state_.settings.backgroundMediaHotkeys;
+    if(!runtimeKnown_||lastPhone_!=phone||lastImmersive_!=state_.immersionActive||lastHidden_!=state_.windowHidden||lastBackground_!=background||lastSuppressed_!=suppressed) {
+        runtimeKnown_=true;lastImmersive_=state_.immersionActive;lastHidden_=state_.windowHidden;lastPhone_=phone;lastBackground_=background;lastSuppressed_=suppressed;
         if(suppressed)CancelGesture();
-        hotkeys_.Refresh(lastHidden_,lastBackground_,lastSuppressed_,lastImmersive_);PublishErrors();
+        hotkeys_.Refresh(lastHidden_,lastBackground_,lastSuppressed_,lastImmersive_,phone);PublishErrors();
     }
     refreshing_=false;
 }
 void InputService::Dispatch(HotkeyAction action,HotkeyGesture gesture) {
+    if(!state_.adbSerial.empty()&&xiaochuang::IsLocalWindowHotkey(action))return;
     if(gesture==HotkeyGesture::HoldStop){if(!hold_||*hold_!=action)return;hold_.reset();if(action_)action_(action,gesture);return;}
     if(!state_.hotkeys[xiaochuang::HotkeyIndex(action)].enabled)return;
     if(gesture==HotkeyGesture::HoldStart){
@@ -70,8 +84,9 @@ OperationResult InputService::ValidateBinding(HotkeyAction action,const HotkeyBi
  UnregisterHotKey(hwnd_,probe);return {};
 }
 OperationResult InputService::ReloadBindings(){
- bool changed=false;for(size_t i=0;i<registered_.size();++i){const auto& a=registered_[i];const auto& b=state_.hotkeys[i];if(a.enabled!=b.enabled||a.virtualKey!=b.virtualKey||a.modifiers!=b.modifiers)changed=true;}
- const auto previousErrors=errors_;if(changed){CancelGesture();registered_=state_.hotkeys;runtimeKnown_=false;}RefreshRuntime();
+ auto next=EffectiveBindings(state_);
+ bool changed=false;for(size_t i=0;i<registered_.size();++i){const auto& a=registered_[i];const auto& b=next[i];if(a.enabled!=b.enabled||a.virtualKey!=b.virtualKey||a.modifiers!=b.modifiers)changed=true;}
+ const auto previousErrors=errors_;if(changed){CancelGesture();registered_=std::move(next);runtimeKnown_=false;}RefreshRuntime();
  if(changed)for(const auto& error:errors_)if(std::find(previousErrors.begin(),previousErrors.end(),error)==previousErrors.end())return {false,L"快捷键注册失败："+error};
  return {};
 }

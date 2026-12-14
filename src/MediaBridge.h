@@ -18,6 +18,7 @@ enum class MediaCommand {
 class MediaBridge {
 public:
     static const wchar_t* BootstrapScript();
+    static const wchar_t* CommandName(MediaCommand command);
     static std::wstring CommandScript(MediaCommand command, int holdRate = 3);
     static std::wstring DiagnosticScript();
 };

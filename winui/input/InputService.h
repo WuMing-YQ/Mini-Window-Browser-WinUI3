@@ -15,6 +15,7 @@ public:
     void SetStatusHandler(std::function<void()> handler){status_=std::move(handler);}
     void Dispatch(HotkeyAction,HotkeyGesture);
     void RefreshRuntime();
+    void SetPhoneImmersion(bool value){phoneImmersion_=value;}
     OperationResult ReloadBindings();
     OperationResult ValidateBinding(HotkeyAction,const HotkeyBinding&)const;
     std::wstring CaptureStatus()const{return capture_?L"请按新组合键（支持鼠标侧键），Esc 取消。":L"";}
@@ -29,6 +30,7 @@ private:
     std::optional<HotkeyAction> hold_,capture_;
     std::function<void(HotkeyAction,HotkeyBinding)> captureHandler_;
     std::function<void()> status_;std::vector<std::wstring> errors_;
+    bool phoneImmersion_=false,lastPhone_=false;
     bool running_=false,refreshing_=false;
     bool runtimeKnown_=false,lastImmersive_=false,lastHidden_=false,lastBackground_=false,lastSuppressed_=false;
     bool hooksReady_=true;

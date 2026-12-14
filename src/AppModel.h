@@ -159,6 +159,8 @@ struct SessionState {
 };
 
 struct AppState {
+    bool adbDesktop=true;
+    std::wstring adbSerial; // Empty selects the local WebView2 host.
     AppSettings settings;
     SessionState session;
     std::array<HotkeyBinding, kHotkeyCount> hotkeys = DefaultHotkeys();
@@ -173,6 +175,12 @@ struct AppState {
 
 inline size_t HotkeyIndex(HotkeyAction action) {
     return static_cast<size_t>(action);
+}
+
+inline bool IsLocalWindowHotkey(HotkeyAction action) {
+    return action == HotkeyAction::SizeUp ||
+        action == HotkeyAction::SizeDown || action == HotkeyAction::OpacityUp ||
+        action == HotkeyAction::OpacityDown;
 }
 
 inline bool IsMediaAction(HotkeyAction action) {

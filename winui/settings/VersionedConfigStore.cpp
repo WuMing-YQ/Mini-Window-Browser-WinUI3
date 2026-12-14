@@ -26,6 +26,8 @@ void WriteInt(IniWriter& writer,const wchar_t* section,const std::wstring& key,i
 void WriteHotkey(IniWriter& writer,const wchar_t* section,const std::wstring& key,const HotkeyBinding& value) {writer.Put(section,key,std::to_wstring(value.modifiers)+L","+std::to_wstring(value.virtualKey)+L","+std::to_wstring(value.enabled?1:0));}
 std::wstring Serialize(const AppState& state) {
     IniWriter transactionPath;
+    WriteString(transactionPath,kSettings,L"AdbSerial",state.adbSerial);
+    WriteInt(transactionPath,kSettings,L"AdbDesktop",state.adbDesktop?1:0);
     const auto normalRect=state.session.normalRect;const bool maximized=state.session.maximized;
     const AppSettings& settings = state.settings;
     WriteInt(transactionPath, kSettings, L"HoleRadius", settings.holeRadius);
@@ -175,6 +177,7 @@ using Range=std::pair<long long,long long>;
 // Accept the historical radius range on read; ConfigStore clamps it to 10–2000.
 // This preserves old settings and presets instead of rejecting the whole file.
 const std::map<std::wstring,Range> settingsRanges={
+    {L"adbdesktop",{0,1}},
     {L"holeradius",{0,4000}},{L"snapthreshold",{0,200}},
     {L"holeopacitypercent",{0,100}},{L"autohideopacitypercent",{0,100}},
     {L"holdplaybackrate",{2,5}},{L"fixedwebzoompercent",{25,500}},
@@ -269,6 +272,10 @@ OperationResult VersionedConfigStore::LoadOrMigrate(AppState& state) {
         auto result=ReadIni(source,ini);if(!result.ok)return result;
         result=Validate(ini,current);if(!result.ok)return result;
         AppState loaded;xiaochuang::ConfigStore(source).Load(loaded);
+        if(current){
+            loaded.adbSerial=ini[L"settings"][L"adbserial"];
+            loaded.adbDesktop=Field(ini,L"Settings",L"AdbDesktop",1)!=0;
+        }
         loaded.settings.hoverReductionPercent=current?Field(ini,L"Settings",L"HoverReductionPercent",100):100;
         if(!current)loaded.settings.holeOpacityPercent=100;
         for(size_t i=0;i<loaded.presets.size();++i){auto& preset=loaded.presets[i];const auto prefix=L"P"+std::to_wstring(i)+L"_";

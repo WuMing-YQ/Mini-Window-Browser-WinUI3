@@ -1,6 +1,7 @@
 #pragma once
 #include "MainWindow.g.h"
 #include <map>
+#include <optional>
 #include <winrt/Windows.UI.ViewManagement.h>
 #include "browser/BrowserHost.h"
 #include "settings/VersionedConfigStore.h"
@@ -9,6 +10,7 @@
 #include "input/InputService.h"
 #include "core/AppCoordinator.h"
 #include "browser/BrowserPort.h"
+#include "browser/AdbBrowser.h"
 #include "management/ManagementWindow.xaml.h"
 #include "immersion/ImmersionPanel.xaml.h"
 namespace winrt::MiniWindow::implementation {
@@ -43,6 +45,22 @@ private:
     void HandleHotkey(miniwindow::HotkeyAction,miniwindow::HotkeyGesture);
     void RefreshOwnedFocus();
     void StartBrowser();
+    void SelectDevice(std::wstring serial);
+    void PhoneUpdate(miniwindow::PhoneEvent event);
+    winrt::fire_and_forget ShowDevices();
+    std::unique_ptr<miniwindow::AdbBrowser> phone_;
+    uint64_t deviceGeneration_=0;
+    bool phoneSupportsDesktop_=false;
+    bool phoneBack_=false,phoneReady_=false,phoneExpanded_=false;
+    bool previewActive_=false,previewBusy_=false,resizePending_=false;
+    uint64_t previewGeneration_=0;
+    std::stop_source previewStop_;
+    Microsoft::UI::Xaml::DispatcherTimer previewTimer_{nullptr};
+    void SetPhoneExpanded(bool);
+    void FitPhoneToolbar();
+    void SyncPreview();
+    void UpdatePhoneLabels();
+    winrt::fire_and_forget ReadPhoneScreen(std::optional<POINT> tap={});
     RECT BrowserBounds();
     void LayoutBrowser(bool finishTransition=false);
     Windows::Foundation::IAsyncAction InitializeBrowserAsync();
